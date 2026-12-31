@@ -589,11 +589,12 @@
             </div>
 
             <div id="scannerReader" class="w-full rounded-2xl overflow-hidden bg-black min-h-[200px] mb-2"></div>
+            <div id="scannerFileReader" class="hidden"></div>
             <p id="scannerStatus" class="text-[11px] text-center text-maroon-900/75 mb-3">Memulai kamera...</p>
 
             <label class="block w-full py-2.5 rounded-xl bg-maroon-800 text-cream-50 text-xs font-bold text-center cursor-pointer mb-2.5">
               📷 Foto / Upload Gambar Barcode
-              <input type="file" accept="image/*" capture="environment" class="hidden" onchange="scanBarcodeFromFile(event)" />
+              <input id="barcodeFileInput" type="file" accept="image/*" capture="environment" class="hidden" onchange="scanBarcodeFromFile(event)" />
             </label>
 
             <div class="flex gap-2">
@@ -634,22 +635,49 @@
     }
 
     function scanBarcodeFromFile(event) {
-      const file = event.target.files[0];
+      const file = event.target.files && event.target.files[0];
       if (!file) return;
       const statusEl = document.getElementById('scannerStatus');
       if (statusEl) statusEl.textContent = 'Membaca gambar barcode...';
-      try {
-        const fileScanner = new Html5Qrcode('scannerReader');
-        fileScanner.scanFile(file, true)
-          .then((decodedText) => {
-            handleBarcodeDetected(decodedText);
-          })
-          .catch(() => {
-            if (statusEl) statusEl.textContent = 'Barcode tidak terbaca di gambar. Pastikan fokus & terang.';
-            showToast('Barcode tidak terbaca di gambar', '!');
-          });
-      } catch (e) {
-        showToast('Gagal memproses gambar barcode', '!');
+
+      // Hentikan kamera live terlebih dahulu agar tidak bentrok dengan scanFile()
+      const finalizeScan = () => {
+        try {
+          if (typeof Html5Qrcode === 'undefined') {
+            if (statusEl) statusEl.textContent = 'Library scanner belum termuat.';
+            return;
+          }
+          const fileScanner = new Html5Qrcode('scannerFileReader');
+          fileScanner.scanFile(file, false)
+            .then((decodedText) => {
+              if (event.target) event.target.value = '';
+              handleBarcodeDetected(decodedText);
+            })
+            .catch(() => {
+              if (event.target) event.target.value = '';
+              if (statusEl) statusEl.textContent = 'Barcode tidak terbaca. Pastikan foto jelas, terang & fokus.';
+              showToast('Barcode tidak terbaca di gambar', '!');
+            });
+        } catch (e) {
+          if (event.target) event.target.value = '';
+          if (statusEl) statusEl.textContent = 'Gagal memproses gambar barcode.';
+          showToast('Gagal memproses gambar barcode', '!');
+        }
+      };
+
+      if (html5QrScanner) {
+        const instance = html5QrScanner;
+        html5QrScanner = null;
+        try {
+          instance.stop()
+            .then(() => instance.clear())
+            .catch(() => {})
+            .finally(finalizeScan);
+        } catch (e) {
+          finalizeScan();
+        }
+      } else {
+        finalizeScan();
       }
     }
 
@@ -1058,42 +1086,49 @@
       openReceiptModal(saleRecord);
     }
 
+    let currentReceiptData = { waText: '', printableDoc: '' };
+
     function openReceiptModal(sale) {
       const discLabel = sale.discountAmount > 0
         ? (sale.discountType === 'pct' ? `Diskon (${sale.discountValue}%)` : 'Diskon (Rp)')
         : '';
 
       const receiptHtml = `
-        <div style="font-family:'Inter',sans-serif;max-width:300px;margin:0 auto;color:#2A060C;padding:12px;">
-          <div style="text-align:center;border-bottom:2px dashed #5A0F1B;padding-bottom:8px;margin-bottom:8px;">
-            <h2 style="margin:0;font-size:18px;letter-spacing:1px;">${STORE_NAME}</h2>
-            <p style="margin:2px 0 0;font-size:10px;color:#555;">${STORE_ADDRESS}</p>
+        <div style="font-family:Inter,Arial,sans-serif;max-width:300px;margin:0 auto;color:#2A060C;background:#FFFFFF;padding:16px 14px;border-radius:12px;border:1px solid #E3D5BC;">
+          <div style="text-align:center;border-bottom:2px dashed #5A0F1B;padding-bottom:10px;margin-bottom:10px;">
+            <h2 style="margin:0;font-family:Georgia,serif;font-size:19px;letter-spacing:1.2px;color:#3D0A12;">${STORE_NAME}</h2>
+            ${STORE_ADDRESS ? `<p style="margin:3px 0 0;font-size:10px;line-height:1.35;color:#555;">${STORE_ADDRESS}</p>` : ''}
             ${STORE_WA ? `<p style="margin:2px 0 0;font-size:10px;color:#555;">WA: ${STORE_WA}</p>` : ''}
-            <p style="margin:4px 0 0;font-size:10px;font-weight:bold;">#${sale.id}</p>
+            <p style="margin:6px 0 0;font-size:10px;font-weight:700;background:#F9F4EC;display:inline-block;padding:2px 8px;border-radius:999px;border:1px solid #E3D5BC;">#${sale.id}</p>
           </div>
-          <div style="font-size:11px;margin-bottom:8px;">
-            <div style="display:flex;justify-content:space-between;"><span>Tanggal</span><span>${formatDateTime(sale.date)}</span></div>
-            <div style="display:flex;justify-content:space-between;"><span>Pembeli</span><b>${sale.customerName}</b></div>
-            <div style="display:flex;justify-content:space-between;"><span>Bayar</span><b>${sale.paymentMethod}</b></div>
+          <div style="font-size:11px;line-height:1.5;margin-bottom:8px;">
+            <div style="display:flex;justify-content:space-between;gap:8px;"><span style="color:#666;">Tanggal</span><span style="text-align:right;font-weight:600;">${formatDateTime(sale.date)}</span></div>
+            <div style="display:flex;justify-content:space-between;gap:8px;"><span style="color:#666;">Pembeli</span><b style="text-align:right;">${sale.customerName}</b></div>
+            <div style="display:flex;justify-content:space-between;gap:8px;"><span style="color:#666;">Metode</span><b style="text-align:right;">${sale.paymentMethod}</b></div>
           </div>
-          <div style="border-top:1px dashed #999;border-bottom:1px dashed #999;padding:6px 0;margin-bottom:8px;font-size:11px;">
+          <div style="border-top:1px dashed #999;border-bottom:1px dashed #999;padding:8px 0;margin-bottom:8px;font-size:11px;">
             ${sale.items.map((i) => `
-              <div style="margin-bottom:4px;">
-                <div style="font-weight:bold;">${i.name} (${i.color})</div>
-                <div style="display:flex;justify-content:space-between;"><span>${i.qty} x ${formatRp(i.unitPrice)}</span><span>${formatRp(i.qty * i.unitPrice)}</span></div>
+              <div style="margin-bottom:6px;">
+                <div style="font-weight:700;color:#2A060C;">${i.name} <span style="font-weight:500;color:#666;">(${i.color})</span></div>
+                <div style="display:flex;justify-content:space-between;margin-top:1px;">
+                  <span style="color:#555;">${i.qty} x ${formatRp(i.unitPrice)}</span>
+                  <span style="font-weight:600;">${formatRp(i.qty * i.unitPrice)}</span>
+                </div>
               </div>
             `).join('')}
           </div>
-          <div style="font-size:11px;">
-            <div style="display:flex;justify-content:space-between;"><span>Subtotal</span><span>${formatRp(sale.subtotal)}</span></div>
-            ${sale.discountAmount > 0 ? `<div style="display:flex;justify-content:space-between;color:#b91c1c;"><span>${discLabel}</span><span>-${formatRp(sale.discountAmount)}</span></div>` : ''}
-            <div style="display:flex;justify-content:space-between;font-size:14px;font-weight:bold;margin-top:6px;padding-top:6px;border-top:1px solid #5A0F1B;">
+          <div style="font-size:11px;line-height:1.6;">
+            <div style="display:flex;justify-content:space-between;"><span style="color:#555;">Subtotal</span><span>${formatRp(sale.subtotal)}</span></div>
+            ${sale.discountAmount > 0 ? `<div style="display:flex;justify-content:space-between;color:#b91c1c;font-weight:600;"><span>${discLabel}</span><span>-${formatRp(sale.discountAmount)}</span></div>` : ''}
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:14px;font-weight:700;margin-top:6px;padding-top:8px;border-top:2px solid #5A0F1B;color:#3D0A12;">
               <span>TOTAL</span><span>${formatRp(sale.total)}</span>
             </div>
           </div>
-          <p style="text-align:center;font-size:10px;color:#666;margin-top:12px;">Terima kasih sudah berbelanja di ${STORE_NAME}</p>
+          <p style="text-align:center;font-size:10px;color:#666;margin:12px 0 0;font-style:italic;">Terima kasih sudah berbelanja di ${STORE_NAME}</p>
         </div>
       `;
+
+      const printableDoc = `<!DOCTYPE html><html><head><meta charset="UTF-8"><style>body{margin:0;padding:12px;background:#fff;}</style></head><body>${receiptHtml}</body></html>`;
 
       const waText = [
         `*${STORE_NAME}*`,
@@ -1111,15 +1146,23 @@
         `Terima kasih telah berbelanja!`,
       ].filter(Boolean).join('\n');
 
+      // Simpan di variabel JS agar tidak merusak atribut HTML onclick
+      currentReceiptData = { waText, printableDoc };
+
       document.getElementById('modalRoot').innerHTML = `
         <div class="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4" onclick="if(event.target===this) closeModal()">
-          <div class="w-full max-w-sm bg-cream-50 rounded-3xl overflow-hidden shadow-2xl animate-fade-in">
-            <div class="p-4 bg-white">${receiptHtml}</div>
-            <div class="p-3.5 bg-maroon-800 space-y-2">
-              <button onclick='shareToWhatsAppText(${JSON.stringify(waText)})' class="w-full py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">Kirim ke WhatsApp</button>
-              <div class="grid grid-cols-2 gap-2">
-                <button onclick='printHtmlInIframe(${JSON.stringify(`<html><body>${receiptHtml}</body></html>`)})' class="py-2 rounded-xl bg-cream-100 text-maroon-900 text-xs font-bold">Cetak / Print</button>
-                <button onclick="closeModal()" class="py-2 rounded-xl bg-maroon-700 text-cream-50 text-xs font-bold">Tutup</button>
+          <div class="w-full max-w-sm bg-cream-50 rounded-3xl overflow-hidden shadow-2xl animate-fade-in flex flex-col max-h-[90vh]">
+            <div class="flex items-center justify-between px-4 py-2.5 bg-cream-100 border-b border-cream-300 shrink-0">
+              <span class="text-xs font-bold text-maroon-900">Struk Penjualan</span>
+              <button onclick="closeModal()" class="text-maroon-900/60 text-2xl leading-none">&times;</button>
+            </div>
+            <div class="p-4 bg-cream-50 overflow-y-auto flex-1">${receiptHtml}</div>
+            <div class="p-3.5 bg-maroon-800 space-y-2 shrink-0">
+              <button onclick="shareToWhatsAppText(currentReceiptData.waText)" class="w-full py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold shadow">Kirim ke WhatsApp</button>
+              <div class="grid grid-cols-3 gap-2">
+                <button onclick="copyTextFallback(currentReceiptData.waText); showToast('Teks struk disalin!', '✓');" class="py-2 rounded-xl bg-cream-200 text-maroon-900 text-[11px] font-bold">Salin Teks</button>
+                <button onclick="printHtmlInIframe(currentReceiptData.printableDoc)" class="py-2 rounded-xl bg-cream-100 text-maroon-900 text-[11px] font-bold">Cetak / PDF</button>
+                <button onclick="closeModal()" class="py-2 rounded-xl bg-maroon-700 text-cream-50 text-[11px] font-bold">Tutup</button>
               </div>
             </div>
           </div>
